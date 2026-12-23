@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4S EV BMS Digital Twin — Live Telemetry</title>
+  <script src="https://jsdelivr.net"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
+      --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; border-bottom: 1px solid #334155; padding-bottom: 15px; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .badge { padding: 6px 14px; border-radius: 999px; font-weight: 700; font-size: 0.9rem; background: var(--ok); color: #052e16; }
+    .badge.fault { background: var(--danger); color: white; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .card { background: var(--card); padding: 16px; border-radius: 12px; border: 1px solid #334155; }
+    .card h3 { margin: 0 0 8px; font-size: 0.95rem; color: var(--muted); display: flex; justify-content: space-between; }
+    .val { font-size: 1.6rem; font-weight: 700; }
+    .sub { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
+    .bal-tag { font-size: 0.72rem; background: var(--warn); color: #000; padding: 2px 6px; border-radius: 4px; font-weight: 700; display: none; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    label { display: flex; justify-content: space-between; font-size: 0.9rem; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .btn-row { display: flex; gap: 10px; align-items: center; }
+    button { background: var(--accent); color: #0f172a; border: none; padding: 10px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; }
+    button.secondary { background: #334155; color: var(--text); }
+    .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
+    canvas { background: var(--card); padding: 12px; border-radius: 12px; border: 1px solid #334155; max-height: 290px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>⚡ 4S EV Battery Management System — Digital Twin</h1>
+      <div style="color: var(--muted); font-size: 0.85rem;">Real-Time Electrochemical, Thermal &amp; Passive Balancing Telemetry</div>
+    </div>
+    <div id="bmsStatus" class="badge">STATUS: NORMAL</div>
+  </header>
+
+  <div class="controls">
+    <div class="card">
+      <label><span>EV Motor Load Current</span><strong id="loadVal">3.5 A</strong></label>
+      <input type="range" id="loadSlider" min="-3" max="15" step="0.5" value="3.5" />
+      <div class="sub">Negative = Regen Braking / Charging | Positive = Discharge</div>
+    </div>
+    <div class="card">
+      <label><span>Ambient Temperature</span><strong id="ambVal">28 °C</strong></label>
+      <input type="range" id="ambSlider" min="10" max="50" step="1" value="28" />
+      <div class="sub">Simulates ambient climate impact on pack thermal runaway</div>
+    </div>
+    <div class="card btn-row">
+      <button id="toggleBtn">Pause</button>
+      <button id="resetBtn" class="secondary">Reset Pack</button>
+      <div style="margin-left:auto; text-align:right;">
+        <div style="font-size:0.8rem; color:var(--muted);">Pack Voltage</div>
+        <strong id="packV" style="font-size:1.2rem; color:var(--accent);">16.58 V</strong>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid" id="cellCards"></div>
+
+  <div class="charts">
+    <canvas id="voltChart"></canvas>
+    <canvas id="tempChart"></canvas>
+  </div>
+
+  <script>
+    // 4S Pack State (Cell 3 has higher R_internal = 0.085 Ohm to simulate aging)
+    const rInternal = [0.05, 0.05, 0.085, 0.05];
+    const capacityAh = 2.5;
+    const thermalMass = 45.0;
+    const coolingCoeff = 0.08;
+    const uvpLimit = 3.0, ovpLimit = 4.25, otpLimit = 60.0, balThreshold = 0.03;
+
+    let soc, temps, fault, simTime, running = true;
+    const colors = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7'];
+
+    // Build Cell Cards
+    const cellCardsEl = document.getElementById('cellCards');
+    for (let i = 0; i < 4; i++) {
+      cellCardsEl.innerHTML += `
+        <div class="card">
+          <h3><span>Cell ${i + 1} (R=${rInternal[i]}Ω)</span><span class="bal-tag" id="bal-${i}">BALANCING</span></h3>
+          <div class="val" id="v-${i}">4.15 V</div>
+          <div class="sub" id="meta-${i}">SoC: 96.0% | Temp: 28.0 °C</div>
+        </div>`;
+    }
+
+    // Chart.js Setup
+    const makeChart = (id, label, yLabel, min, max) => new Chart(document.getElementById(id), {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [0,1,2,3].map(i => ({
+          label: `Cell ${i+1}`, data: [], borderColor: colors[i], borderWidth: 2, pointRadius: 0, tension: 0.2
+        }))
+      },
+      options: {
+        animation: false, responsive: true,
+        plugins: { title: { display: true, text: label, color: '#f8fafc' }, legend: { labels: { color: '#cbd5e1' } } },
+        scales: {
+          x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, title: { display: true, text: 'Time (s)', color: '#94a3b8' } },
+          y: { min, max, ticks: { color: '#94a3b8' }, title: { display: true, text: yLabel, color: '#94a3b8' } }
+        }
+      }
+    });
+
+    const voltChart = makeChart('voltChart', 'Cell Terminal Voltages (V)', 'Voltage (V)', 2.8, 4.4);
+    const tempChart = makeChart('tempChart', 'Cell Core Temperatures (°C)', 'Temp (°C)', 15, 70);
+
+    function resetPack() {
+      soc = [0.98, 0.96, 0.99, 0.95];
+      temps =;
+      fault = 'NORMAL';
+      simTime = 0;
+      [voltChart, tempChart].forEach(c => { c.data.labels = []; c.data.datasets.forEach(d => d.data = []); c.update(); });
+    }
+    resetPack();
+
+    // Sliders & Buttons
+    const loadSlider = document.getElementById('loadSlider');
+    const ambSlider = document.getElementById('ambSlider');
+    loadSlider.oninput = () => document.getElementById('loadVal').textContent = `${loadSlider.value} A`;
+    ambSlider.oninput = () => document.getElementById('ambVal').textContent = `${ambSlider.value} °C`;
+    document.getElementById('toggleBtn').onclick = (e) => { running = !running; e.target.textContent = running ? 'Pause' : 'Resume'; };
+    document.getElementById('resetBtn').onclick = resetPack;
+
+    // Physics Step (10x speed: 10 simulated seconds per 1 real second)
+    setInterval(() => {
+      if (!running) return;
+      const dt = 2.0;
+      simTime += dt;
+      let I = fault === 'NORMAL' ? parseFloat(loadSlider.value) : 0;
+      const amb = parseFloat(ambSlider.value);
+
+      const ocv = soc.map(s => 3.2 + s);
+      let vTerm = ocv.map((v, i) => v - I * rInternal[i]);
+
+      if (vTerm.some(v => v <= uvpLimit)) { fault = 'UVP CUTOFF (<3.0V)'; I = 0; vTerm = ocv; }
+      else if (vTerm.some(v => v >= ovpLimit)) { fault = 'OVP CUTOFF (>4.25V)'; I = 0; vTerm = ocv; }
+      else if (temps.some(t => t >= otpLimit)) { fault = 'OTP CUTOFF (>60°C)'; I = 0; vTerm = ocv; }
+
+      const spread = Math.max(...vTerm) - Math.min(...vTerm);
+      const balCurrent =;
+      if (spread > balThreshold && fault === 'NORMAL') {
+        const maxIdx = vTerm.indexOf(Math.max(...vTerm));
+        balCurrent[maxIdx] = 0.08; // 80mA bleed
+      }
+
+      for (let i = 0; i < 4; i++) {
+        soc[i] = Math.min(1, Math.max(0, soc[i] - ((I + balCurrent[i]) * dt) / (capacityAh * 3600)));
+        const heatGen = Math.pow(I + balCurrent[i], 2) * rInternal[i];
+        const heatLoss = coolingCoeff * (temps[i] - amb);
+        temps[i] += ((heatGen - heatLoss) / thermalMass) * dt;
+
+        document.getElementById(`v-${i}`).textContent = `${vTerm[i].toFixed(3)} V`;
+        document.getElementById(`meta-${i}`).textContent = `SoC: ${(soc[i]*100).toFixed(1)}% | Temp: ${temps[i].toFixed(1)} °C`;
+        document.getElementById(`bal-${i}`).style.display = balCurrent[i] > 0 ? 'inline-block' : 'none';
+      }
+
+      document.getElementById('packV').textContent = `${vTerm.reduce((a,b) => a+b, 0).toFixed(2)} V`;
+      const badge = document.getElementById('bmsStatus');
+      badge.textContent = `STATUS: ${fault}`;
+      badge.className = fault === 'NORMAL' ? 'badge' : 'badge fault';
+
+      if (voltChart.data.labels.length > 60) {
+        voltChart.data.labels.shift(); tempChart.data.labels.shift();
+        voltChart.data.datasets.forEach(d => d.data.shift());
+        tempChart.data.datasets.forEach(d => d.data.shift());
+      }
+      voltChart.data.labels.push(simTime);
+      tempChart.data.labels.push(simTime);
+      for (let i = 0; i < 4; i++) {
+        voltChart.data.datasets[i].data.push(vTerm[i].toFixed(3));
+        tempChart.data.datasets[i].data.push(temps[i].toFixed(2));
+      }
+      voltChart.update();
+      tempChart.update();
+    }, 500);
+  </script>
+</body>
+</html>
