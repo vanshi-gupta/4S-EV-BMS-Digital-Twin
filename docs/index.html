@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>4S EV BMS Digital Twin — Live Telemetry</title>
-  <script src="https://jsdelivr.net"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --text: #f8fafc;
@@ -115,7 +115,7 @@
 
     function resetPack() {
       soc = [0.98, 0.96, 0.99, 0.95];
-      temps =;
+      temps = [28, 28, 28, 28];
       fault = 'NORMAL';
       simTime = 0;
       [voltChart, tempChart].forEach(c => { c.data.labels = []; c.data.datasets.forEach(d => d.data = []); c.update(); });
@@ -146,7 +146,7 @@
       else if (temps.some(t => t >= otpLimit)) { fault = 'OTP CUTOFF (>60°C)'; I = 0; vTerm = ocv; }
 
       const spread = Math.max(...vTerm) - Math.min(...vTerm);
-      const balCurrent =;
+      const balCurrent = [0, 0, 0, 0];
       if (spread > balThreshold && fault === 'NORMAL') {
         const maxIdx = vTerm.indexOf(Math.max(...vTerm));
         balCurrent[maxIdx] = 0.08; // 80mA bleed
