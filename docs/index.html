@@ -28,8 +28,24 @@
     .btn-row { display: flex; gap: 10px; align-items: center; }
     button { background: var(--accent); color: #0f172a; border: none; padding: 10px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; }
     button.secondary { background: #334155; color: var(--text); }
-    .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
-    canvas { background: var(--card); padding: 12px; border-radius: 12px; border: 1px solid #334155; max-height: 290px; }
+    .charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+
+canvas {
+  width: 100% !important;
+  max-width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .charts {
+    grid-template-columns: 1fr;
+  }
+}
   </style>
 </head>
 <body>
